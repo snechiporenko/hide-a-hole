@@ -72,6 +72,20 @@ struct Configuration {
         try save(object)
     }
 
+    func wallpaperAccentEnabled() throws -> Bool {
+        guard let value = try contents()["wallpaperAccent"] else { return false }
+        guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
+            throw ServiceError("wallpaperAccent must be true or false.")
+        }
+        return number.boolValue
+    }
+
+    func setWallpaperAccentEnabled(_ enabled: Bool) throws {
+        var object = try contents()
+        object["wallpaperAccent"] = enabled
+        try save(object)
+    }
+
     func cursorColor() throws -> GradientColor { try color(in: contents()) }
 
     func setCursorColor(_ color: GradientColor) throws {

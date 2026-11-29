@@ -35,6 +35,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var cursorColor: GradientColor = .transparent
     private var cursorRadius: CGFloat = 100
     private var lastConfigError: String?
+    private var wallpaperAccentEnabled = false
+    private var wallpaperAccents: [CGDirectDisplayID: GradientColor] = [:]
+    private var wallpaperTask: Task<Void, Never>?
+    private var wallpaperMonitor: WallpaperChangeMonitor?
+    private var wallpaperSources: [CGDirectDisplayID: WallpaperAccent.Source] = [:]
+    private var wallpaperTimer: Timer?
+    private let wallpaperDirectory = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/com.apple.wallpaper")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         appearanceItem = NSStatusBar.system.statusItem(withLength: 0)
@@ -70,14 +78,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             RunLoop.main.add(timer, forMode: .common)
         }
         NotificationCenter.default.addObserver(self, selector: #selector(updatePanels), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(wallpaperSourcesChanged), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
     }
 
     private func updateMouseLocation() {
-        guard showBackdrop, cursorColor != .black else { return }
+        guard showBackdrop else { return }
         let location = NSEvent.mouseLocation
         guard location != lastMouseLocation else { return }
         for panel in panels where containsCursor(location, in: panel.frame) || containsCursor(lastMouseLocation, in: panel.frame) {
-            panel.contentView?.needsDisplay = true
+            if let view = panel.contentView as? BackdropView, view.cursorColor != .black {
+                view.needsDisplay = true
+            }
         }
         lastMouseLocation = location
     }
@@ -86,20 +97,99 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         do {
             let color = try configuration.cursorColor()
             let radius = CGFloat(try configuration.cursorRadius())
+            let enabled = try configuration.wallpaperAccentEnabled()
             lastConfigError = nil
-            guard color != cursorColor || radius != cursorRadius else { return }
+            guard color != cursorColor || radius != cursorRadius || enabled != wallpaperAccentEnabled else { return }
             cursorColor = color
             cursorRadius = radius
-            for panel in panels {
-                guard let view = panel.contentView as? BackdropView else { continue }
-                view.cursorColor = color
-                view.cursorRadius = radius
-                view.needsDisplay = true
+            if enabled != wallpaperAccentEnabled {
+                wallpaperAccentEnabled = enabled
+                if enabled {
+                    wallpaperMonitor = WallpaperChangeMonitor(directory: wallpaperDirectory.appendingPathComponent("Store")) { [weak self] in
+                        self?.wallpaperSourcesChanged()
+                    }
+                    let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
+                        guard let self, self.wallpaperTask == nil else { return }
+                        self.refreshWallpaper()
+                    }
+                    timer.tolerance = 5
+                    wallpaperTimer = timer
+                    RunLoop.main.add(timer, forMode: .common)
+                    refreshWallpaper()
+                } else {
+                    wallpaperMonitor = nil
+                    wallpaperTimer?.invalidate()
+                    wallpaperTimer = nil
+                    wallpaperTask?.cancel()
+                    wallpaperTask = nil
+                    wallpaperAccents.removeAll()
+                    wallpaperSources.removeAll()
+                }
             }
+            updateCursorStyles()
         } catch {
             if lastConfigError != error.localizedDescription {
                 fputs("Configuration error: \(error.localizedDescription)\n", stderr)
                 lastConfigError = error.localizedDescription
+            }
+        }
+    }
+
+    private func updateCursorStyles() {
+        for panel in panels {
+            guard let view = panel.contentView as? BackdropView else { continue }
+            let color = view.displayID.flatMap { wallpaperAccents[$0] } ?? cursorColor
+            guard color != view.cursorColor || cursorRadius != view.cursorRadius else { continue }
+            view.cursorColor = color
+            view.cursorRadius = cursorRadius
+            view.needsDisplay = true
+        }
+    }
+
+    @objc private func wallpaperSourcesChanged() {
+        refreshWallpaper(after: .seconds(1))
+    }
+
+    private func refreshWallpaper(after delay: Duration = .zero) {
+        guard wallpaperAccentEnabled, showBackdrop else { return }
+        wallpaperTask?.cancel()
+        wallpaperTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delay)
+            guard let self, !Task.isCancelled else { return }
+            defer { if !Task.isCancelled { self.wallpaperTask = nil } }
+
+            // Aerials can leave several clips open briefly during a transition.
+            for attempt in 0...4 {
+                let resolved = WallpaperAccent.sources(in: self.wallpaperDirectory)
+                var pending = false
+                var sources = self.wallpaperSources.filter { resolved[$0.key] != nil }
+                var accents = self.wallpaperAccents.filter { resolved[$0.key] != nil }
+                for (display, resolution) in resolved {
+                    switch resolution {
+                    case .file(let file):
+                        guard sources[display] != file else { continue }
+                        do {
+                            let color = try await WallpaperAccent.color(from: file)
+                            sources[display] = file
+                            accents[display] = color
+                        } catch {
+                            // Leave the previous source so a later check can retry an incomplete download.
+                            continue
+                        }
+                    case .pending:
+                        pending = true
+                    case .unavailable:
+                        sources[display] = nil
+                        accents[display] = nil
+                    }
+                    guard !Task.isCancelled else { return }
+                }
+                self.wallpaperSources = sources
+                self.wallpaperAccents = accents
+                self.updateCursorStyles()
+                guard pending, attempt < 4 else { return }
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled else { return }
             }
         }
     }
@@ -128,6 +218,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let show = shouldShowBackdrop(for: appearanceItem.button?.effectiveAppearance)
         guard show != showBackdrop else { return }
         showBackdrop = show
+        if show {
+            refreshWallpaper()
+        } else {
+            wallpaperTask?.cancel()
+            wallpaperTask = nil
+        }
         animationGeneration += 1
         let generation = animationGeneration
         for panel in panels {
@@ -147,6 +243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func updatePanels() {
+        wallpaperSourcesChanged()
         animationGeneration += 1
         panels.forEach { $0.close() }
         fullFrames.removeAll()
@@ -159,7 +256,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             fullFrames[panel] = panel.frame
             let view = BackdropView(frame: NSRect(origin: .zero, size: panel.frame.size))
             view.autoresizingMask = [.width, .height]
-            view.cursorColor = cursorColor
+            view.displayID = screen.deviceDescription[.init("NSScreenNumber")] as? CGDirectDisplayID
+            view.cursorColor = view.displayID.flatMap { wallpaperAccents[$0] } ?? cursorColor
             view.cursorRadius = cursorRadius
             panel.contentView = view
             panel.hasShadow = false
@@ -172,6 +270,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 final class BackdropView: NSView {
+    var displayID: CGDirectDisplayID?
     var cursorColor: GradientColor = .transparent
     var cursorRadius: CGFloat = 100
 
@@ -234,6 +333,7 @@ func manageService(_ command: String) throws {
           status                 Check service registration
           cursor-color #RRGGBBAA Set gradient center color and opacity
           cursor-radius NUMBER   Set radius in macOS points (1–10000, default: 100)
+          wallpaper-accent on|off  Use a wallpaper accent when the top is nearly black (default: off)
 
         Color examples: '#00000000' transparent, '#FF000080' semi-transparent red,
                         '#000000FF' solid black (no visible effect).
@@ -286,7 +386,7 @@ func manageService(_ command: String) throws {
             exit(1)
         }
     default:
-        throw ServiceError("Usage: hide-a-hole [help|install|uninstall|status|cursor-color #RRGGBBAA|cursor-radius NUMBER]")
+        throw ServiceError("Usage: hide-a-hole [help|install|uninstall|status|cursor-color #RRGGBBAA|cursor-radius NUMBER|wallpaper-accent on|off]")
     }
 }
 
@@ -307,10 +407,17 @@ if CommandLine.arguments.count > 1 {
             guard let radius = Double(args[1]) else { throw ServiceError("Radius must be a number between 1 and 10000.") }
             try configuration.setCursorRadius(radius)
             print("Cursor radius: \(radius) pt.")
+        } else if args.count == 2 && args[0] == "wallpaper-accent" {
+            guard args[1] == "on" || args[1] == "off" else {
+                throw ServiceError("Usage: hide-a-hole wallpaper-accent on|off")
+            }
+            let enabled = args[1] == "on"
+            try configuration.setWallpaperAccentEnabled(enabled)
+            print("Wallpaper accent: \(args[1]).")
         } else if args.count == 1 {
             try manageService(args[0])
         } else {
-            throw ServiceError("Usage: hide-a-hole [help|install|uninstall|status|cursor-color #RRGGBBAA|cursor-radius NUMBER]")
+            throw ServiceError("Usage: hide-a-hole [help|install|uninstall|status|cursor-color #RRGGBBAA|cursor-radius NUMBER|wallpaper-accent on|off]")
         }
         exit(0)
     } catch {

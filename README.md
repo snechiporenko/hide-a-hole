@@ -15,6 +15,8 @@ swift run hide-a-hole cursor-color '#00000000'  # transparent center
 swift run hide-a-hole cursor-color '#FF000080'  # semi-transparent red center
 swift run hide-a-hole cursor-color '#000000FF'  # solid black backdrop
 swift run hide-a-hole cursor-radius 150         # radius in macOS points
+swift run hide-a-hole wallpaper-accent on       # use a wallpaper accent when the top is nearly black
+swift run hide-a-hole wallpaper-accent off      # use the configured cursor color
 ```
 
 Run `swift run hide-a-hole` without arguments to start manually; press Ctrl+C to stop. Avoid running it manually while the service is active. The utility has no window or Dock icon. Its backdrop height may be incorrect when the menu bar is set to hide automatically.
@@ -28,12 +30,17 @@ Settings are stored in `~/Library/Application Support/hide-a-hole/config.json`:
 ```json
 {
   "cursorColor": "#00000000",
-  "cursorRadius": 100
+  "cursorRadius": 100,
+  "wallpaperAccent": false
 }
 ```
 
 `cursorColor` uses `#RRGGBBAA`: the final two digits set opacity from `00` (fully transparent) to `FF` (fully opaque). The center blends into opaque black at the edge. If the file or setting is missing, the center defaults to transparent.
 
 `cursorRadius` is a number from 1 to 10000 macOS points and can be fractional. The default is 100. The legacy `holeEnabled` setting retains its previous behavior until a color is set.
+
+With `wallpaperAccent` enabled, the gradient uses the most common bright hue from the wallpaper when at least 95% of the strip behind the menu bar is nearly black. The utility reads the local image or the first frame of a downloaded Apple Aerial video. This mode needs no Screen Recording permission.
+
+Wallpaper and menu bar changes trigger a source check. While the backdrop is visible, a check about once a minute catches rotations that send neither event. The utility decodes the file when the source changes. For an Apple Aerial shuffle on one display, it identifies the open video in Apple's wallpaper process and keeps the previous color during ambiguous transitions. Shuffle across multiple displays and wallpaper providers without a readable local file may use the configured `cursorColor`.
 
 The commands create the file if needed. Changes, including manual edits, are applied within one second. If the JSON is invalid, the running process retains its last valid settings and commands do not overwrite the file. Uninstalling the service preserves the configuration.
