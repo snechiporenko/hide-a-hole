@@ -23,6 +23,11 @@ struct GradientColor: Equatable {
 struct Configuration {
     let url: URL
 
+    func load() throws -> (cursorColor: GradientColor, cursorRadius: Double, wallpaperAccentEnabled: Bool) {
+        let object = try contents()
+        return (try color(in: object), try cursorRadius(in: object), try wallpaperAccentEnabled(in: object))
+    }
+
     private func contents() throws -> [String: Any] {
         guard FileManager.default.fileExists(atPath: url.path) else { return [:] }
         let value = try JSONSerialization.jsonObject(with: Data(contentsOf: url))
@@ -55,8 +60,7 @@ struct Configuration {
         return value
     }
 
-    func cursorRadius() throws -> Double {
-        let object = try contents()
+    private func cursorRadius(in object: [String: Any]) throws -> Double {
         guard let value = object["cursorRadius"] else { return 100 }
         guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else {
             throw NSError(domain: "hide-a-hole", code: 1, userInfo: [NSLocalizedDescriptionKey: "cursorRadius must be a number between 1 and 10000."])
@@ -67,13 +71,13 @@ struct Configuration {
     func setCursorRadius(_ radius: Double) throws {
         let radius = try Self.validateRadius(radius)
         var object = try contents()
-        _ = try cursorRadius()
+        _ = try cursorRadius(in: object)
         object["cursorRadius"] = radius
         try save(object)
     }
 
-    func wallpaperAccentEnabled() throws -> Bool {
-        guard let value = try contents()["wallpaperAccent"] else { return false }
+    private func wallpaperAccentEnabled(in object: [String: Any]) throws -> Bool {
+        guard let value = object["wallpaperAccent"] else { return false }
         guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
             throw ServiceError("wallpaperAccent must be true or false.")
         }
@@ -85,8 +89,6 @@ struct Configuration {
         object["wallpaperAccent"] = enabled
         try save(object)
     }
-
-    func cursorColor() throws -> GradientColor { try color(in: contents()) }
 
     func setCursorColor(_ color: GradientColor) throws {
         var object = try contents()

@@ -1,6 +1,8 @@
 # hide-a-hole
 
-A native macOS utility that draws a black backdrop behind the menu bar. It lets clicks pass through and adds a configurable gradient around the cursor. The backdrop uses the menu bar's original height without an offset. It collapses toward the center when the menu bar uses a light appearance (typically dark icons), and expands from the center when it uses a dark appearance (typically light icons). Appearance is inferred from a one-point-wide status item and may not match custom-colored icons or every display. If macOS changes the status-item layout, the item may occupy its normal width.
+A native macOS application that draws a black backdrop behind the menu bar. It lets clicks pass through and adds a configurable gradient around the cursor. The backdrop uses the menu bar's original height without an offset. It collapses toward the center when the menu bar uses a light appearance (typically dark icons), and expands from the center when it uses a dark appearance (typically light icons). Appearance is inferred from a one-point-wide status item and may not match custom-colored icons or every display. If macOS changes the status-item layout, the item may occupy its normal width.
+
+For the best experience, use hide-a-hole alongside [Vorssaint](https://vorssaint.com/).
 
 ## Usage
 
@@ -39,7 +41,7 @@ Settings are stored in `~/Library/Application Support/hide-a-hole/config.json`:
 
 `cursorRadius` is a number from 1 to 10000 macOS points and can be fractional. The default is 100. The legacy `holeEnabled` setting retains its previous behavior until a color is set.
 
-With `wallpaperAccent` enabled, the gradient uses the most common bright hue from the wallpaper when at least 95% of the strip behind the menu bar is nearly black. The utility reads the local image or the first frame of a downloaded Apple Aerial video. This mode needs no Screen Recording permission.
+With `wallpaperAccent` enabled, the gradient uses the most common saturated hue from the wallpaper when at least 95% of the strip behind the menu bar is nearly black. A pixel is nearly black when all three RGB channels are below 24 on a 0–255 scale. To qualify as an accent, a pixel must have at least one channel at 80 or above and at least 15% saturation. The utility reads the local image or the first frame of a downloaded Apple Aerial video. This mode needs no Screen Recording permission.
 
 Wallpaper and menu bar changes trigger a source check. While the backdrop is visible, a check about once a minute catches rotations that send neither event. The utility decodes the file when the source changes. For an Apple Aerial shuffle on one display, it identifies the open video in Apple's wallpaper process and keeps the previous color during ambiguous transitions. Shuffle across multiple displays and wallpaper providers without a readable local file may use the configured `cursorColor`.
 

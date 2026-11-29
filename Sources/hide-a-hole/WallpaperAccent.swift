@@ -32,11 +32,11 @@ enum WallpaperAccent {
         }
         guard rendered else { return nil }
 
-        // The bitmap starts with the top row. Use the same luma scale for both thresholds.
+        // The bitmap starts with the top row. All three channels must be low for a pixel to count as near black.
         let topSamples = width * max(1, Int((CGFloat(height) * menuBarFraction).rounded()))
         var darkSamples = 0
         for i in stride(from: 0, to: topSamples * 4, by: 4) {
-            if pixels[i + 3] == 255 && luma(Int(pixels[i]), Int(pixels[i + 1]), Int(pixels[i + 2])) < 24 * 10_000 {
+            if pixels[i + 3] == 255 && max(pixels[i], pixels[i + 1], pixels[i + 2]) < 24 {
                 darkSamples += 1
             }
         }
@@ -48,7 +48,7 @@ enum WallpaperAccent {
             let r = Int(pixels[i]), g = Int(pixels[i + 1]), b = Int(pixels[i + 2])
             let high = max(r, g, b)
             let span = high - min(r, g, b)
-            guard luma(r, g, b) >= 80 * 10_000, span * 100 >= high * 15 else { continue }
+            guard high >= 80, span * 100 >= high * 15 else { continue }
             let component: Int
             if high == r { component = g - b }
             else if high == g { component = 2 * span + b - r }
@@ -63,10 +63,6 @@ enum WallpaperAccent {
         guard let dominant = hues.max(by: { $0.count < $1.count }),
               dominant.count >= max(1, width * height / 1_000) else { return nil }
         return dominant.color
-    }
-
-    private static func luma(_ red: Int, _ green: Int, _ blue: Int) -> Int {
-        2126 * red + 7152 * green + 722 * blue
     }
 
     struct Source: Equatable {

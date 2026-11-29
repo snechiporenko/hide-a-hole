@@ -95,9 +95,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func refreshConfiguration() {
         do {
-            let color = try configuration.cursorColor()
-            let radius = CGFloat(try configuration.cursorRadius())
-            let enabled = try configuration.wallpaperAccentEnabled()
+            let (color, radiusInPoints, enabled) = try configuration.load()
+            let radius = CGFloat(radiusInPoints)
             lastConfigError = nil
             guard color != cursorColor || radius != cursorRadius || enabled != wallpaperAccentEnabled else { return }
             cursorColor = color

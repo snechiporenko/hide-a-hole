@@ -12,13 +12,16 @@ final class HideAHoleTests: XCTestCase {
         let config = Configuration(url: directory.appendingPathComponent("config.json"))
         defer { try? FileManager.default.removeItem(at: directory) }
 
-        XCTAssertFalse(try config.wallpaperAccentEnabled())
+        XCTAssertFalse(try config.load().wallpaperAccentEnabled)
+        try config.setCursorColor(try GradientColor("#FF000080"))
         try config.setCursorRadius(70)
         try config.setWallpaperAccentEnabled(true)
-        XCTAssertTrue(try config.wallpaperAccentEnabled())
-        XCTAssertEqual(try config.cursorRadius(), 70)
+        let settings = try config.load()
+        XCTAssertTrue(settings.wallpaperAccentEnabled)
+        XCTAssertEqual(settings.cursorRadius, 70)
+        XCTAssertEqual(settings.cursorColor.hex, "#FF000080")
         try config.setWallpaperAccentEnabled(false)
-        XCTAssertFalse(try config.wallpaperAccentEnabled())
+        XCTAssertFalse(try config.load().wallpaperAccentEnabled)
     }
 
     func testColorsAndLegacySettings() throws {
@@ -27,12 +30,12 @@ final class HideAHoleTests: XCTestCase {
         let config = Configuration(url: url)
         defer { try? FileManager.default.removeItem(at: directory) }
 
-        XCTAssertEqual(try config.cursorColor(), .transparent)
+        XCTAssertEqual(try config.load().cursorColor, .transparent)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try Data("{\"holeEnabled\":false,\"other\":42}".utf8).write(to: url)
-        XCTAssertEqual(try config.cursorColor(), .black)
+        XCTAssertEqual(try config.load().cursorColor, .black)
         try config.setCursorColor(try GradientColor("#ff000080"))
-        XCTAssertEqual(try config.cursorColor().hex, "#FF000080")
+        XCTAssertEqual(try config.load().cursorColor.hex, "#FF000080")
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         XCTAssertEqual(object["other"] as? Int, 42)
         XCTAssertNil(object["holeEnabled"])
@@ -43,7 +46,7 @@ final class HideAHoleTests: XCTestCase {
         XCTAssertThrowsError(try config.setCursorColor(.black))
         XCTAssertEqual(try Data(contentsOf: url), invalid)
         try Data("{".utf8).write(to: url)
-        XCTAssertThrowsError(try config.cursorColor())
+        XCTAssertThrowsError(try config.load())
     }
 
     func testRadius() throws {
@@ -51,16 +54,16 @@ final class HideAHoleTests: XCTestCase {
         let url = directory.appendingPathComponent("config.json")
         let config = Configuration(url: url)
         defer { try? FileManager.default.removeItem(at: directory) }
-        XCTAssertEqual(try config.cursorRadius(), 100)
+        XCTAssertEqual(try config.load().cursorRadius, 100)
         try config.setCursorColor(try GradientColor("#FF000080"))
         try config.setCursorRadius(37.5)
-        XCTAssertEqual(try config.cursorRadius(), 37.5)
-        XCTAssertEqual(try config.cursorColor().hex, "#FF000080")
+        XCTAssertEqual(try config.load().cursorRadius, 37.5)
+        XCTAssertEqual(try config.load().cursorColor.hex, "#FF000080")
         XCTAssertThrowsError(try config.setCursorRadius(0))
         XCTAssertThrowsError(try config.setCursorRadius(.infinity))
-        XCTAssertEqual(try config.cursorRadius(), 37.5)
+        XCTAssertEqual(try config.load().cursorRadius, 37.5)
         try Data("{\"cursorRadius\":true}".utf8).write(to: url)
-        XCTAssertThrowsError(try config.cursorRadius())
+        XCTAssertThrowsError(try config.load())
     }
 
     // MARK: - Menu Bar
@@ -130,6 +133,20 @@ final class HideAHoleTests: XCTestCase {
         XCTAssertNil(WallpaperAccent.color(in: try makeImage([black, black]), menuBarFraction: 0.5))
     }
 
+    func testSaturatedRedAndBlueCanBeAccents() throws {
+        let black: [UInt8] = [0, 0, 0, 255]
+        let red: [UInt8] = [255, 0, 0, 255]
+        let blue: [UInt8] = [0, 0, 255, 255]
+        XCTAssertEqual(WallpaperAccent.color(in: try makeImage([black, red]), menuBarFraction: 0.5)?.hex, "#FF0000FF")
+        XCTAssertEqual(WallpaperAccent.color(in: try makeImage([black, blue]), menuBarFraction: 0.5)?.hex, "#0000FFFF")
+    }
+
+    func testSaturatedBlueMenuBarIsNotNearlyBlack() throws {
+        let blue: [UInt8] = [0, 0, 255, 255]
+        let gold: [UInt8] = [195, 158, 72, 255]
+        XCTAssertNil(WallpaperAccent.color(in: try makeImage([blue, gold]), menuBarFraction: 0.5))
+    }
+
     func testWallpaperStoreResolvesTheDisplayAndPreservesShuffle() throws {
         let provider = "com.apple.wallpaper.choice.aerials"
         func record(asset: String, role: String) throws -> [String: Any] {
@@ -150,7 +167,9 @@ final class HideAHoleTests: XCTestCase {
     func testAccentReadsAStandaloneImageFile() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
         defer { try? FileManager.default.removeItem(at: url) }
-        let image = try makeImage([[0, 0, 0, 255], [0, 0, 0, 255], [195, 158, 72, 255], [195, 158, 72, 255]])
+        let blackRows = Array(repeating: [UInt8(0), 0, 0, 255], count: 320)
+        let goldRows = Array(repeating: [UInt8(195), 158, 72, 255], count: 320)
+        let image = try makeImage(blackRows + goldRows)
         let writer = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
         CGImageDestinationAddImage(writer, image, nil)
         XCTAssertTrue(CGImageDestinationFinalize(writer))
