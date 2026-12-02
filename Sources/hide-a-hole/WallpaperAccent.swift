@@ -6,7 +6,7 @@ import ImageIO
 private func CGSMainConnectionID() -> Int32
 
 @_silgen_name("CGSCopyManagedDisplaySpaces")
-private func CGSCopyManagedDisplaySpaces(_ connection: Int32) -> CFArray?
+private func CGSCopyManagedDisplaySpaces(_ connection: Int32) -> Unmanaged<CFArray>?
 
 enum WallpaperAccent {
     private struct ColorBin {
@@ -91,7 +91,7 @@ enum WallpaperAccent {
     }
 
     static func fullscreenDisplayUUIDs() -> Set<String> {
-        guard let spaces = CGSCopyManagedDisplaySpaces(CGSMainConnectionID()) as? [[String: Any]] else {
+        guard let spaces = CGSCopyManagedDisplaySpaces(CGSMainConnectionID())?.takeRetainedValue() as? [[String: Any]] else {
             return []
         }
         var result: Set<String> = []
@@ -105,12 +105,17 @@ enum WallpaperAccent {
         return result
     }
 
+    private static func displayUUIDString(_ display: CGDirectDisplayID) -> String? {
+        CGDisplayCreateUUIDFromDisplayID(display).map {
+            CFUUIDCreateString(nil, $0.takeRetainedValue()) as String
+        }
+    }
+
     static func isFullscreen(displayID: CGDirectDisplayID, fullscreenUUIDs: Set<String>) -> Bool {
         guard !fullscreenUUIDs.isEmpty else { return false }
         if fullscreenUUIDs.contains("MAIN"), NSScreen.screens.count == 1 { return true }
-        guard let uuid = CGDisplayCreateUUIDFromDisplayID(displayID) else { return false }
-        let uuidString = (CFUUIDCreateString(nil, uuid.takeRetainedValue()) as String).uppercased()
-        return fullscreenUUIDs.contains(uuidString)
+        guard let uuid = displayUUIDString(displayID) else { return false }
+        return fullscreenUUIDs.contains(uuid.uppercased())
     }
 
     static func sources(in wallpaperDirectory: URL) -> [CGDirectDisplayID: Resolution] {
@@ -149,10 +154,7 @@ enum WallpaperAccent {
             }
 
             if let store {
-                let displayUUID = CGDisplayCreateUUIDFromDisplayID(display).map {
-                    CFUUIDCreateString(nil, $0.takeRetainedValue()) as String
-                }
-                let choice = wallpaperChoice(in: store, displayUUID: displayUUID)
+                let choice = wallpaperChoice(in: store, displayUUID: displayUUIDString(display))
                 if choice?.provider == "com.apple.wallpaper.choice.aerials" {
                     let explicit = choice?.assetID.flatMap(UUID.init(uuidString:))
                         .flatMap { AerialMovies.selectedMovie(id: $0, in: movieDirectories) }
@@ -193,7 +195,12 @@ enum WallpaperAccent {
     }
 
     @MainActor
-    static func color(from source: Source, requireDarkTop: Bool = true) async throws -> GradientColor? {
+    static func color(from source: Source) async throws -> GradientColor? {
+        try await colors(from: source).accent
+    }
+
+    @MainActor
+    static func colors(from source: Source) async throws -> (accent: GradientColor?, dominant: GradientColor?) {
         let image: CGImage?
         let scale: CGFloat
         if source.url.pathExtension.lowercased() == "mov" {
@@ -217,8 +224,10 @@ enum WallpaperAccent {
         }
         try Task.checkCancellation()
         guard let image else { throw CocoaError(.fileReadCorruptFile) }
-        let displayed = place(image, from: source, scale: scale)
-        return displayed.flatMap { color(in: $0, menuBarFraction: source.menuBarFraction, requireDarkTop: requireDarkTop) }
+        guard let displayed = place(image, from: source, scale: scale) else { return (nil, nil) }
+        let accent = color(in: displayed, menuBarFraction: source.menuBarFraction, requireDarkTop: true)
+        let dominant = accent ?? color(in: displayed, menuBarFraction: source.menuBarFraction, requireDarkTop: false)
+        return (accent, dominant)
     }
 
     static func place(_ image: CGImage, from source: Source, scale: CGFloat) -> CGImage? {

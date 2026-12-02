@@ -47,8 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var cursorRadius: CGFloat = 100
     private var lastConfigError: String?
     private var wallpaperAccentEnabled = false
-    private var wallpaperAccents: [CGDirectDisplayID: GradientColor] = [:]
-    private var wallpaperDominants: [CGDirectDisplayID: GradientColor] = [:]
+    private var wallpaperColors: [CGDirectDisplayID: (accent: GradientColor?, dominant: GradientColor?)] = [:]
     private var wallpaperTask: Task<Void, Never>?
     private var wallpaperMonitor: WallpaperChangeMonitor?
     private var wallpaperSources: [CGDirectDisplayID: WallpaperAccent.Source] = [:]
@@ -99,7 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let location = NSEvent.mouseLocation
         guard location != lastMouseLocation else { return }
         for panel in panels where containsCursor(location, in: panel.frame) || containsCursor(lastMouseLocation, in: panel.frame) {
-            if let view = panel.contentView as? BackdropView, view.cursorColor != .black {
+            if let view = panel.contentView as? BackdropView, view.activeColor != .black {
                 view.needsDisplay = true
             }
         }
@@ -134,8 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     wallpaperTimer = nil
                     wallpaperTask?.cancel()
                     wallpaperTask = nil
-                    wallpaperAccents.removeAll()
-                    wallpaperDominants.removeAll()
+                    wallpaperColors.removeAll()
                     wallpaperSources.removeAll()
                 }
             }
@@ -151,14 +149,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func resolvedColors(for displayID: CGDirectDisplayID?) -> (cursor: GradientColor, fullscreen: GradientColor) {
+        let entry = displayID.flatMap { wallpaperColors[$0] } ?? wallpaperColors.values.first
+        let cursor = entry?.accent ?? cursorColor
+        let fullscreen = entry?.dominant ?? cursor
+        return (cursor, fullscreen)
+    }
+
     private func updateCursorStyles() {
         for panel in panels {
             guard let view = panel.contentView as? BackdropView else { continue }
-            let color = view.displayID.flatMap { wallpaperAccents[$0] } ?? wallpaperAccents.values.first ?? cursorColor
-            let dominant = view.displayID.flatMap { wallpaperDominants[$0] } ?? wallpaperDominants.values.first ?? color
-            guard color != view.cursorColor || dominant != view.fullscreenColor || cursorRadius != view.cursorRadius else { continue }
-            view.cursorColor = color
-            view.fullscreenColor = dominant
+            let colors = resolvedColors(for: view.displayID)
+            guard colors.cursor != view.cursorColor || colors.fullscreen != view.fullscreenColor || cursorRadius != view.cursorRadius else { continue }
+            view.cursorColor = colors.cursor
+            view.fullscreenColor = colors.fullscreen
             view.cursorRadius = cursorRadius
             view.needsDisplay = true
         }
@@ -166,9 +170,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func spaceChanged() {
         updateFullscreenState()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-            self?.updateFullscreenState()
-        }
         wallpaperSourcesChanged()
     }
 
@@ -209,23 +210,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let resolved = WallpaperAccent.sources(in: self.wallpaperDirectory)
                 var pending = false
                 var sources = self.wallpaperSources.filter { resolved[$0.key] != nil }
-                var accents = self.wallpaperAccents.filter { resolved[$0.key] != nil }
-                var dominants = self.wallpaperDominants.filter { resolved[$0.key] != nil }
+                var colors = self.wallpaperColors.filter { resolved[$0.key] != nil }
                 for (display, resolution) in resolved {
                     switch resolution {
                     case .file(let file):
                         guard sources[display] != file else { continue }
                         do {
-                            let color = try await WallpaperAccent.color(from: file)
-                            let dominant: GradientColor?
-                            if let color {
-                                dominant = color
-                            } else {
-                                dominant = try await WallpaperAccent.color(from: file, requireDarkTop: false)
-                            }
+                            colors[display] = try await WallpaperAccent.colors(from: file)
                             sources[display] = file
-                            accents[display] = color
-                            dominants[display] = dominant
                         } catch {
                             // Leave the previous source so a later check can retry an incomplete download.
                             continue
@@ -237,14 +229,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         continue
                     case .unavailable:
                         sources[display] = nil
-                        accents[display] = nil
-                        dominants[display] = nil
+                        colors[display] = nil
                     }
                     guard !Task.isCancelled else { return }
                 }
                 self.wallpaperSources = sources
-                self.wallpaperAccents = accents
-                self.wallpaperDominants = dominants
+                self.wallpaperColors = colors
                 self.updateCursorStyles()
                 guard pending, attempt < 4 else { return }
                 try? await Task.sleep(for: .seconds(2))
@@ -309,25 +299,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         animationGeneration += 1
         panels.forEach { $0.close() }
         fullFrames.removeAll()
-        let fullscreenUUIDs = WallpaperAccent.fullscreenDisplayUUIDs()
         panels = NSScreen.screens.map { screen in
             let displayID = screen.deviceDescription[.init("NSScreenNumber")] as? CGDirectDisplayID
             let visibleMenuBarHeight = menuBarHeight(screenFrame: screen.frame, visibleFrame: screen.visibleFrame)
-            let fullscreen = visibleMenuBarHeight == 0 || (displayID.map { WallpaperAccent.isFullscreen(displayID: $0, fullscreenUUIDs: fullscreenUUIDs) } ?? false)
             let height = visibleMenuBarHeight > 0 ? visibleMenuBarHeight : max(screen.safeAreaInsets.top, NSStatusBar.system.thickness)
             let panel = BackdropPanel(contentRect: NSRect(x: screen.frame.minX, y: screen.frame.maxY - height, width: screen.frame.width, height: height), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-            panel.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + (fullscreen ? 1 : -1))
             panel.backgroundColor = .clear
             panel.isOpaque = false
             fullFrames[panel] = panel.frame
             let view = BackdropView(frame: NSRect(origin: .zero, size: panel.frame.size))
             view.autoresizingMask = [.width, .height]
             view.displayID = displayID
-            let color = displayID.flatMap { wallpaperAccents[$0] } ?? wallpaperAccents.values.first ?? cursorColor
-            view.cursorColor = color
-            view.fullscreenColor = displayID.flatMap { wallpaperDominants[$0] } ?? wallpaperDominants.values.first ?? color
+            let colors = resolvedColors(for: displayID)
+            view.cursorColor = colors.cursor
+            view.fullscreenColor = colors.fullscreen
             view.cursorRadius = cursorRadius
-            view.isFullscreenOverlay = fullscreen
             panel.contentView = view
             panel.hasShadow = false
             panel.ignoresMouseEvents = true
@@ -335,6 +321,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if showBackdrop && height > 0 { panel.orderFrontRegardless() }
             return panel
         }
+        updateFullscreenState()
     }
 }
 
@@ -345,12 +332,15 @@ final class BackdropView: NSView {
     var cursorRadius: CGFloat = 100
     var isFullscreenOverlay = false
 
+    var activeColor: GradientColor {
+        isFullscreenOverlay ? fullscreenColor : cursorColor
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         if !isFullscreenOverlay {
             NSColor.black.setFill()
             bounds.fill()
         }
-        let activeColor = isFullscreenOverlay ? fullscreenColor : cursorColor
         guard activeColor != .black, let window, let context = NSGraphicsContext.current?.cgContext else { return }
         let screenPoint = NSEvent.mouseLocation
         guard containsCursor(screenPoint, in: window.frame) else { return }
@@ -366,7 +356,7 @@ func drawCursorGradient(in context: CGContext, center: CGPoint, radius: CGFloat,
     let b = CGFloat((value >> 8) & 255) / 255
     let a = CGFloat(value & 255) / 255
     let centerAlpha = overlayOnly ? min(a, 0.45) : a
-    if overlayOnly && centerAlpha == 0 { return }
+    guard !overlayOnly || centerAlpha > 0 else { return }
     let centerColor = NSColor(srgbRed: r, green: g, blue: b, alpha: centerAlpha)
     let edgeColor = overlayOnly ? NSColor(srgbRed: r, green: g, blue: b, alpha: 0) : NSColor.black
     let gradient = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: [centerColor.cgColor, edgeColor.cgColor] as CFArray, locations: [0, 1])!

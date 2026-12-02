@@ -285,4 +285,24 @@ final class HideAHoleTests: XCTestCase {
         ), scale: 0))
     }
 
+    func testFullscreenOverlayGradientFadesToClearAndPanelKeepsFrame() throws {
+        let width = 120
+        let height = 120
+        let bytesPerRow = width * 4
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        try pixels.withUnsafeMutableBytes { buffer in
+            let context = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: bytesPerRow, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            drawCursorGradient(in: context, center: CGPoint(x: 60, y: 60), radius: 30, color: GradientColor(value: 0xFF0000FF), overlayOnly: true)
+        }
+        let centerAlpha = pixels[(60 * width + 60) * 4 + 3]
+        let edgeAlpha = pixels[(60 * width + 95) * 4 + 3]
+        XCTAssertGreaterThan(centerAlpha, 100)
+        XCTAssertLessThanOrEqual(centerAlpha, 120)
+        XCTAssertEqual(edgeAlpha, 0)
+
+        let panel = BackdropPanel(contentRect: NSRect(x: 0, y: 0, width: 100, height: 33), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let target = NSRect(x: 0, y: 949, width: 1512, height: 33)
+        XCTAssertEqual(panel.constrainFrameRect(target, to: NSScreen.main), target)
+    }
+
 }
