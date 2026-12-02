@@ -21,6 +21,7 @@ enum WallpaperAccent {
         guard menuBarFraction > 0, menuBarFraction <= 1 else { return nil }
         let width = image.width
         let height = image.height
+        guard width > 0, height > 0 else { return nil }
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         let rendered = pixels.withUnsafeMutableBytes { buffer -> Bool in
             guard let space = CGColorSpace(name: CGColorSpace.sRGB),
@@ -187,7 +188,10 @@ enum WallpaperAccent {
         return displayed.flatMap { color(in: $0, menuBarFraction: source.menuBarFraction) }
     }
 
-    private static func place(_ image: CGImage, from source: Source, scale: CGFloat) -> CGImage? {
+    static func place(_ image: CGImage, from source: Source, scale: CGFloat) -> CGImage? {
+        guard image.width > 0, image.height > 0,
+              source.screenSize.width > 0, source.screenSize.height > 0,
+              scale > 0 else { return nil }
         let outputScale = 640 / max(source.screenSize.width, source.screenSize.height)
         let width = max(1, Int((source.screenSize.width * outputScale).rounded()))
         let height = max(1, Int((source.screenSize.height * outputScale).rounded()))

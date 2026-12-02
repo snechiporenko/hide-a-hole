@@ -265,4 +265,24 @@ final class HideAHoleTests: XCTestCase {
         withExtendedLifetime(monitor) {}
     }
 
+    func testMenuBarHeightAndZeroDimensionGuards() throws {
+        XCTAssertEqual(menuBarHeight(screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+                                     visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 867)), 33)
+        XCTAssertEqual(menuBarHeight(screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+                                     visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 900)), 0)
+        XCTAssertEqual(menuBarHeight(screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+                                     visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 910)), 0)
+
+        let image = try makeImage([[0, 0, 0, 255]])
+        let url = URL(fileURLWithPath: "/tmp/test.png")
+        XCTAssertNil(WallpaperAccent.place(image, from: WallpaperAccent.Source(
+            url: url, screenSize: .zero, menuBarFraction: 0.25,
+            scaling: .scaleProportionallyUpOrDown, clips: true, fillColor: .black
+        ), scale: 1))
+        XCTAssertNil(WallpaperAccent.place(image, from: WallpaperAccent.Source(
+            url: url, screenSize: CGSize(width: 1440, height: 900), menuBarFraction: 0.25,
+            scaling: .scaleProportionallyUpOrDown, clips: true, fillColor: .black
+        ), scale: 0))
+    }
+
 }

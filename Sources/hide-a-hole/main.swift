@@ -1,4 +1,9 @@
 import AppKit
+import os
+
+func menuBarHeight(screenFrame: CGRect, visibleFrame: CGRect) -> CGFloat {
+    max(0, screenFrame.maxY - visibleFrame.maxY)
+}
 
 func containsCursor(_ point: CGPoint, in frame: CGRect) -> Bool {
     frame.contains(point) || (frame.width > 0 && frame.height > 0 && point.y == frame.maxY && point.x >= frame.minX && point.x < frame.maxX)
@@ -42,6 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var wallpaperSources: [CGDirectDisplayID: WallpaperAccent.Source] = [:]
     private var wallpaperTimer: Timer?
     private var configMonitor: ConfigurationMonitor?
+    private let logger = Logger(subsystem: "com.hide-a-hole.agent", category: "app")
     private let wallpaperDirectory = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/com.apple.wallpaper")
 
@@ -128,7 +134,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             updateCursorStyles()
         } catch {
             if lastConfigError != error.localizedDescription {
-                fputs("Configuration error: \(error.localizedDescription)\n", stderr)
+                logger.error("Configuration error: \(error.localizedDescription, privacy: .public)")
+                if isatty(STDERR_FILENO) != 0 {
+                    fputs("Configuration error: \(error.localizedDescription)\n", stderr)
+                }
                 lastConfigError = error.localizedDescription
             }
         }
@@ -226,7 +235,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         animationGeneration += 1
         let generation = animationGeneration
         for panel in panels {
-            guard let fullFrame = fullFrames[panel] else { continue }
+            guard let fullFrame = fullFrames[panel], fullFrame.height > 0 else {
+                panel.orderOut(nil)
+                continue
+            }
             if show && !panel.isVisible {
                 panel.setFrame(collapsedFrame(fullFrame), display: true)
                 panel.orderFrontRegardless()
@@ -247,7 +259,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panels.forEach { $0.close() }
         fullFrames.removeAll()
         panels = NSScreen.screens.map { screen in
-            let height = max(0, screen.frame.maxY - screen.visibleFrame.maxY)
+            let height = menuBarHeight(screenFrame: screen.frame, visibleFrame: screen.visibleFrame)
             let panel = NSPanel(contentRect: NSRect(x: screen.frame.minX, y: screen.frame.maxY - height, width: screen.frame.width, height: height), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             panel.level = .mainMenu
             panel.backgroundColor = .clear
@@ -262,7 +274,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             panel.hasShadow = false
             panel.ignoresMouseEvents = true
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-            if showBackdrop { panel.orderFrontRegardless() }
+            if showBackdrop && height > 0 { panel.orderFrontRegardless() }
             return panel
         }
     }
