@@ -2,6 +2,12 @@ import AppKit
 import AVFoundation
 import ImageIO
 
+@_silgen_name("CGSMainConnectionID")
+private func CGSMainConnectionID() -> Int32
+
+@_silgen_name("CGSCopyManagedDisplaySpaces")
+private func CGSCopyManagedDisplaySpaces(_ connection: Int32) -> CFArray?
+
 enum WallpaperAccent {
     private struct ColorBin {
         var count = 0
@@ -17,7 +23,7 @@ enum WallpaperAccent {
         }
     }
 
-    static func color(in image: CGImage, menuBarFraction: CGFloat) -> GradientColor? {
+    static func color(in image: CGImage, menuBarFraction: CGFloat, requireDarkTop: Bool = true) -> GradientColor? {
         guard menuBarFraction > 0, menuBarFraction <= 1 else { return nil }
         let width = image.width
         let height = image.height
@@ -33,15 +39,17 @@ enum WallpaperAccent {
         }
         guard rendered else { return nil }
 
-        // The bitmap starts with the top row. All three channels must be low for a pixel to count as near black.
-        let topSamples = width * max(1, Int((CGFloat(height) * menuBarFraction).rounded()))
-        var darkSamples = 0
-        for i in stride(from: 0, to: topSamples * 4, by: 4) {
-            if pixels[i + 3] == 255 && max(pixels[i], pixels[i + 1], pixels[i + 2]) < 24 {
-                darkSamples += 1
+        if requireDarkTop {
+            // The bitmap starts with the top row. All three channels must be low for a pixel to count as near black.
+            let topSamples = width * max(1, Int((CGFloat(height) * menuBarFraction).rounded()))
+            var darkSamples = 0
+            for i in stride(from: 0, to: topSamples * 4, by: 4) {
+                if pixels[i + 3] == 255 && max(pixels[i], pixels[i + 1], pixels[i + 2]) < 24 {
+                    darkSamples += 1
+                }
             }
+            guard darkSamples * 100 >= topSamples * 95 else { return nil }
         }
-        guard darkSamples * 100 >= topSamples * 95 else { return nil }
 
         var hues = [ColorBin](repeating: ColorBin(), count: 24)
         for i in stride(from: 0, to: pixels.count, by: 4) {
@@ -78,11 +86,36 @@ enum WallpaperAccent {
     enum Resolution {
         case file(Source)
         case pending
+        case hidden
         case unavailable
+    }
+
+    static func fullscreenDisplayUUIDs() -> Set<String> {
+        guard let spaces = CGSCopyManagedDisplaySpaces(CGSMainConnectionID()) as? [[String: Any]] else {
+            return []
+        }
+        var result: Set<String> = []
+        for entry in spaces {
+            guard let uuid = entry["Display Identifier"] as? String,
+                  let currentSpace = entry["Current Space"] as? [String: Any],
+                  let type = currentSpace["type"] as? Int,
+                  type == 4 else { continue }
+            result.insert(uuid.uppercased())
+        }
+        return result
+    }
+
+    static func isFullscreen(displayID: CGDirectDisplayID, fullscreenUUIDs: Set<String>) -> Bool {
+        guard !fullscreenUUIDs.isEmpty else { return false }
+        if fullscreenUUIDs.contains("MAIN"), NSScreen.screens.count == 1 { return true }
+        guard let uuid = CGDisplayCreateUUIDFromDisplayID(displayID) else { return false }
+        let uuidString = (CFUUIDCreateString(nil, uuid.takeRetainedValue()) as String).uppercased()
+        return fullscreenUUIDs.contains(uuidString)
     }
 
     static func sources(in wallpaperDirectory: URL) -> [CGDirectDisplayID: Resolution] {
         let screens = NSScreen.screens
+        let fullscreenUUIDs = fullscreenDisplayUUIDs()
         let index = wallpaperDirectory.appendingPathComponent("Store/Index.plist")
         let data = try? Data(contentsOf: index)
         let store = data.flatMap {
@@ -97,8 +130,8 @@ enum WallpaperAccent {
             let url = workspace.desktopImageURL(for: screen)
             let options = workspace.desktopImageOptions(for: screen) ?? [:]
             let height = screen.frame.maxY - screen.visibleFrame.maxY
-            guard height > 0 else {
-                sources[display] = .unavailable
+            guard height > 0, !isFullscreen(displayID: display, fullscreenUUIDs: fullscreenUUIDs) else {
+                sources[display] = .hidden
                 continue
             }
 
@@ -160,7 +193,7 @@ enum WallpaperAccent {
     }
 
     @MainActor
-    static func color(from source: Source) async throws -> GradientColor? {
+    static func color(from source: Source, requireDarkTop: Bool = true) async throws -> GradientColor? {
         let image: CGImage?
         let scale: CGFloat
         if source.url.pathExtension.lowercased() == "mov" {
@@ -185,7 +218,7 @@ enum WallpaperAccent {
         try Task.checkCancellation()
         guard let image else { throw CocoaError(.fileReadCorruptFile) }
         let displayed = place(image, from: source, scale: scale)
-        return displayed.flatMap { color(in: $0, menuBarFraction: source.menuBarFraction) }
+        return displayed.flatMap { color(in: $0, menuBarFraction: source.menuBarFraction, requireDarkTop: requireDarkTop) }
     }
 
     static func place(_ image: CGImage, from source: Source, scale: CGFloat) -> CGImage? {
