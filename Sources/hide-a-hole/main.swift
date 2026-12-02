@@ -41,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var wallpaperMonitor: WallpaperChangeMonitor?
     private var wallpaperSources: [CGDirectDisplayID: WallpaperAccent.Source] = [:]
     private var wallpaperTimer: Timer?
+    private var configMonitor: ConfigurationMonitor?
     private let wallpaperDirectory = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/com.apple.wallpaper")
 
@@ -58,10 +59,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         refreshConfiguration()
         scheduleAppearanceUpdate()
         updatePanels()
-        let configTimer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+        configMonitor = ConfigurationMonitor(url: configuration.url) { [weak self] in
             self?.refreshConfiguration()
         }
-        RunLoop.main.add(configTimer, forMode: .common)
         let mouseEvents: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
         mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: mouseEvents) { [weak self] _ in
             self?.updateMouseLocation()

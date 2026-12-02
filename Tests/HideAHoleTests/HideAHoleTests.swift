@@ -218,4 +218,51 @@ final class HideAHoleTests: XCTestCase {
         withExtendedLifetime(monitor) {}
     }
 
+    func testConfigurationMonitorDetectsCreateAtomicInPlaceAndDelete() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let configURL = directory.appendingPathComponent("config.json")
+
+        let created = expectation(description: "Config created")
+        let atomicUpdated = expectation(description: "Config atomically updated")
+        let inPlaceUpdated = expectation(description: "Config updated in place")
+        let deleted = expectation(description: "Config deleted")
+        let unexpected = expectation(description: "Unchanged or unrelated write should not trigger")
+        unexpected.isInverted = true
+
+        var changes = 0
+        let monitor = try XCTUnwrap(ConfigurationMonitor(url: configURL) {
+            changes += 1
+            switch changes {
+            case 1: created.fulfill()
+            case 2: atomicUpdated.fulfill()
+            case 3: inPlaceUpdated.fulfill()
+            case 4: deleted.fulfill()
+            default: unexpected.fulfill()
+            }
+        })
+
+        let initial = Data("{\"cursorRadius\":100}".utf8)
+        try initial.write(to: configURL, options: .atomic)
+        wait(for: [created], timeout: 2)
+
+        let updated = Data("{\"cursorRadius\":150}".utf8)
+        try updated.write(to: configURL, options: .atomic)
+        wait(for: [atomicUpdated], timeout: 2)
+
+        let handle = try FileHandle(forWritingTo: configURL)
+        try handle.truncate(atOffset: 0)
+        try handle.write(contentsOf: Data("{\"cursorRadius\":200}".utf8))
+        try handle.close()
+        wait(for: [inPlaceUpdated], timeout: 2)
+
+        try Data("{\"cursorRadius\":200}".utf8).write(to: configURL, options: .atomic)
+        try Data("other".utf8).write(to: directory.appendingPathComponent("other.json"), options: .atomic)
+        wait(for: [unexpected], timeout: 0.25)
+
+        try FileManager.default.removeItem(at: configURL)
+        wait(for: [deleted], timeout: 2)
+        withExtendedLifetime(monitor) {}
+    }
+
 }
