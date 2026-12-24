@@ -23,9 +23,9 @@ struct GradientColor: Equatable {
 struct Configuration {
     let url: URL
 
-    func load() throws -> (cursorColor: GradientColor, cursorRadius: Double, wallpaperAccentEnabled: Bool) {
+    func load() throws -> (cursorColor: GradientColor, cursorRadius: Double, wallpaperAccentEnabled: Bool, backdropEnabled: Bool) {
         let object = try contents()
-        return (try color(in: object), try cursorRadius(in: object), try wallpaperAccentEnabled(in: object))
+        return (try color(in: object), try cursorRadius(in: object), try wallpaperAccentEnabled(in: object), try backdropEnabled(in: object))
     }
 
     private func contents() throws -> [String: Any] {
@@ -87,6 +87,21 @@ struct Configuration {
     func setWallpaperAccentEnabled(_ enabled: Bool) throws {
         var object = try contents()
         object["wallpaperAccent"] = enabled
+        try save(object)
+    }
+
+    private func backdropEnabled(in object: [String: Any]) throws -> Bool {
+        guard let value = object["backdropEnabled"] else { return true }
+        guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
+            throw ServiceError("backdropEnabled must be true or false.")
+        }
+        return number.boolValue
+    }
+
+    func setBackdropEnabled(_ enabled: Bool) throws {
+        var object = try contents()
+        _ = try backdropEnabled(in: object)
+        object["backdropEnabled"] = enabled
         try save(object)
     }
 

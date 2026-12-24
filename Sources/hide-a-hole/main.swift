@@ -13,8 +13,8 @@ func collapsedFrame(_ frame: CGRect) -> CGRect {
     CGRect(x: frame.midX - 0.5, y: frame.minY, width: 1, height: frame.height)
 }
 
-func shouldShowBackdrop(for appearance: NSAppearance?) -> Bool {
-    appearance?.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+func shouldShowBackdrop(for appearance: NSAppearance?, enabled: Bool) -> Bool {
+    enabled && appearance?.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
 }
 
 final class AppearanceObserverView: NSView {
@@ -23,6 +23,35 @@ final class AppearanceObserverView: NSView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         onChange?()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        onChange?()
+    }
+}
+
+enum MenuBarPlus {
+    static let magnification = 3
+
+    static func image(color: NSColor, scale: CGFloat) -> NSImage? {
+        let dimension = 3 * magnification
+        guard let context = CGContext(data: nil, width: dimension, height: dimension, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        let arm = CGFloat(magnification)
+        context.setFillColor(color.cgColor)
+        context.addRects([CGRect(x: 0, y: arm, width: 3 * arm, height: arm),
+                          CGRect(x: arm, y: 0, width: arm, height: 3 * arm)])
+        context.fillPath()
+        guard let bitmap = context.makeImage() else { return nil }
+        let size = CGFloat(dimension) / scale
+        let representation = NSBitmapImageRep(cgImage: bitmap)
+        representation.size = NSSize(width: size, height: size)
+        let image = NSImage(size: representation.size)
+        image.addRepresentation(representation)
+        image.isTemplate = false
+        return image
     }
 }
 
@@ -37,11 +66,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var fullFrames: [NSPanel: CGRect] = [:]
     private var animationGeneration = 0
     private var appearanceItem: NSStatusItem!
+    private let backdropMenuItem = NSMenuItem(title: "Disable", action: #selector(toggleBackdrop), keyEquivalent: "")
+    private let appearanceObserver = AppearanceObserverView(frame: .zero)
     private var appearanceUpdate: DispatchWorkItem?
-    private var probeSized = false
     private var mouseMonitor: Any?
     private var localMouseMonitor: Any?
     private var showBackdrop = false
+    private var backdropEnabled = true
     private var lastMouseLocation = NSEvent.mouseLocation
     private var cursorColor: GradientColor = .transparent
     private var cursorRadius: CGFloat = 100
@@ -58,16 +89,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         .appendingPathComponent("Library/Application Support/com.apple.wallpaper")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        appearanceItem = NSStatusBar.system.statusItem(withLength: 0)
+        appearanceItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         appearanceItem.isVisible = true
-        if let button = appearanceItem.button {
-            let observer = AppearanceObserverView(frame: .zero)
-            observer.onChange = { [weak self] in self?.scheduleAppearanceUpdate() }
-            button.addSubview(observer)
-            if let window = button.window {
-                NotificationCenter.default.addObserver(self, selector: #selector(probeWindowResized), name: NSWindow.didResizeNotification, object: window)
-            }
-        }
+        let menu = NSMenu()
+        backdropMenuItem.target = self
+        menu.addItem(backdropMenuItem)
+        appearanceItem.menu = menu
+        appearanceObserver.onChange = { [weak self] in self?.scheduleAppearanceUpdate() }
+        observeProbe()
+        updateMenuBarColor()
         refreshConfiguration()
         scheduleAppearanceUpdate()
         updatePanels()
@@ -107,15 +137,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func refreshConfiguration() {
         do {
-            let (color, radiusInPoints, enabled) = try configuration.load()
+            let (color, radiusInPoints, wallpaperEnabled, effectEnabled) = try configuration.load()
             let radius = CGFloat(radiusInPoints)
             lastConfigError = nil
-            guard color != cursorColor || radius != cursorRadius || enabled != wallpaperAccentEnabled else { return }
+            let effectChanged = effectEnabled != backdropEnabled
+            guard color != cursorColor || radius != cursorRadius || wallpaperEnabled != wallpaperAccentEnabled || effectChanged else { return }
             cursorColor = color
             cursorRadius = radius
-            if enabled != wallpaperAccentEnabled {
-                wallpaperAccentEnabled = enabled
-                if enabled {
+            backdropEnabled = effectEnabled
+            backdropMenuItem.title = effectEnabled ? "Disable" : "Enable"
+            if wallpaperEnabled != wallpaperAccentEnabled {
+                wallpaperAccentEnabled = wallpaperEnabled
+                if wallpaperEnabled {
                     wallpaperMonitor = WallpaperChangeMonitor(directory: wallpaperDirectory.appendingPathComponent("Store")) { [weak self] in
                         self?.wallpaperSourcesChanged()
                     }
@@ -138,6 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             updateCursorStyles()
+            if effectChanged { refreshAppearance() }
         } catch {
             if lastConfigError != error.localizedDescription {
                 logger.error("Configuration error: \(error.localizedDescription, privacy: .public)")
@@ -149,6 +183,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @objc private func toggleBackdrop() {
+        do {
+            let settings = try configuration.load()
+            try configuration.setBackdropEnabled(!settings.backdropEnabled)
+            refreshConfiguration()
+        } catch {
+            NSAlert(error: error).runModal()
+        }
+    }
+
     private func resolvedColors(for displayID: CGDirectDisplayID?) -> (cursor: GradientColor, fullscreen: GradientColor) {
         let entry = displayID.flatMap { wallpaperColors[$0] } ?? wallpaperColors.values.first
         let cursor = entry?.accent ?? cursorColor
@@ -157,6 +201,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func updateCursorStyles() {
+        updateMenuBarColor()
         for panel in panels {
             guard let view = panel.contentView as? BackdropView else { continue }
             let colors = resolvedColors(for: view.displayID)
@@ -168,7 +213,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func updateMenuBarColor() {
+        guard let button = appearanceItem.button else { return }
+        let display = button.window?.screen?.deviceDescription[.init("NSScreenNumber")] as? CGDirectDisplayID ?? CGMainDisplayID()
+        let color = (wallpaperColors[display] ?? wallpaperColors.values.first)?.dominant?.nsColor ?? .secondaryLabelColor
+        let scale = button.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1
+        button.effectiveAppearance.performAsCurrentDrawingAppearance {
+            button.image = MenuBarPlus.image(color: color, scale: scale)
+        }
+        button.imagePosition = .imageOnly
+        button.imageScaling = .scaleNone
+    }
+
     @objc private func spaceChanged() {
+        scheduleAppearanceUpdate()
         updateFullscreenState()
         wallpaperSourcesChanged()
     }
@@ -198,7 +256,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func refreshWallpaper(after delay: Duration = .zero) {
-        guard wallpaperAccentEnabled, showBackdrop else { return }
+        guard wallpaperAccentEnabled else { return }
         wallpaperTask?.cancel()
         wallpaperTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: delay)
@@ -243,8 +301,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc private func probeWindowResized() {
-        if !probeSized { scheduleAppearanceUpdate() }
+    private func observeProbe() {
+        guard let button = appearanceItem.button else { return }
+        if appearanceObserver.superview !== button {
+            button.addSubview(appearanceObserver)
+        }
     }
 
     private func scheduleAppearanceUpdate() {
@@ -255,23 +316,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func refreshAppearance() {
-        if !probeSized, let window = appearanceItem.button?.window, window.frame.height > 0, let content = window.contentView,
-           let constraint = content.constraintsAffectingLayout(for: .horizontal).first(where: {
-               $0.firstItem as? NSView === content && $0.firstAttribute == .width && $0.secondAttribute == .width && $0.constant == 16
-           }) {
-            // shortcut: AppKit's status-item padding constraint may change, then the probe occupies its normal width.
-            probeSized = true
-            constraint.isActive = false
-            window.setContentSize(NSSize(width: 1, height: window.frame.height))
-        }
-        let show = shouldShowBackdrop(for: appearanceItem.button?.effectiveAppearance)
+        observeProbe()
+        updateMenuBarColor()
+        let show = shouldShowBackdrop(for: appearanceItem.button?.effectiveAppearance, enabled: backdropEnabled)
         guard show != showBackdrop else { return }
         showBackdrop = show
         if show {
             refreshWallpaper()
-        } else {
-            wallpaperTask?.cancel()
-            wallpaperTask = nil
         }
         animationGeneration += 1
         let generation = animationGeneration
@@ -296,6 +347,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func updatePanels() {
         wallpaperSourcesChanged()
+        updateMenuBarColor()
         animationGeneration += 1
         panels.forEach { $0.close() }
         fullFrames.removeAll()
@@ -349,16 +401,21 @@ final class BackdropView: NSView {
     }
 }
 
+extension GradientColor {
+    var nsColor: NSColor {
+        NSColor(srgbRed: CGFloat((value >> 24) & 255) / 255,
+                green: CGFloat((value >> 16) & 255) / 255,
+                blue: CGFloat((value >> 8) & 255) / 255,
+                alpha: CGFloat(value & 255) / 255)
+    }
+}
+
 func drawCursorGradient(in context: CGContext, center: CGPoint, radius: CGFloat, color: GradientColor, overlayOnly: Bool = false) {
-    let value = color.value
-    let r = CGFloat((value >> 24) & 255) / 255
-    let g = CGFloat((value >> 16) & 255) / 255
-    let b = CGFloat((value >> 8) & 255) / 255
-    let a = CGFloat(value & 255) / 255
-    let centerAlpha = overlayOnly ? min(a, 0.45) : a
+    let baseColor = color.nsColor
+    let centerAlpha = overlayOnly ? min(baseColor.alphaComponent, 0.45) : baseColor.alphaComponent
     guard !overlayOnly || centerAlpha > 0 else { return }
-    let centerColor = NSColor(srgbRed: r, green: g, blue: b, alpha: centerAlpha)
-    let edgeColor = overlayOnly ? NSColor(srgbRed: r, green: g, blue: b, alpha: 0) : NSColor.black
+    let centerColor = baseColor.withAlphaComponent(centerAlpha)
+    let edgeColor = overlayOnly ? baseColor.withAlphaComponent(0) : NSColor.black
     let gradient = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: [centerColor.cgColor, edgeColor.cgColor] as CFArray, locations: [0, 1])!
     context.saveGState()
     context.setBlendMode(.copy)

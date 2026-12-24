@@ -24,6 +24,28 @@ final class HideAHoleTests: XCTestCase {
         XCTAssertFalse(try config.load().wallpaperAccentEnabled)
     }
 
+    func testBackdropCanBeDisabledAndEnabledWithoutChangingOtherSettings() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let config = Configuration(url: directory.appendingPathComponent("config.json"))
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        XCTAssertTrue(try config.load().backdropEnabled)
+        try config.setCursorRadius(70)
+        try config.setWallpaperAccentEnabled(true)
+        try config.setBackdropEnabled(false)
+        let settings = try config.load()
+        XCTAssertFalse(settings.backdropEnabled)
+        XCTAssertEqual(settings.cursorRadius, 70)
+        XCTAssertTrue(settings.wallpaperAccentEnabled)
+        try config.setBackdropEnabled(true)
+        XCTAssertTrue(try config.load().backdropEnabled)
+        let invalid = Data("{\"backdropEnabled\":1}".utf8)
+        try invalid.write(to: config.url)
+        XCTAssertThrowsError(try config.load())
+        XCTAssertThrowsError(try config.setBackdropEnabled(false))
+        XCTAssertEqual(try Data(contentsOf: config.url), invalid)
+    }
+
     func testColorsAndLegacySettings() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let url = directory.appendingPathComponent("config.json")
@@ -69,9 +91,10 @@ final class HideAHoleTests: XCTestCase {
     // MARK: - Menu Bar
 
     func testBackdropOnlyAppearsForDarkMenuBarAppearance() {
-        XCTAssertTrue(shouldShowBackdrop(for: NSAppearance(named: .darkAqua)))
-        XCTAssertFalse(shouldShowBackdrop(for: NSAppearance(named: .aqua)))
-        XCTAssertFalse(shouldShowBackdrop(for: nil))
+        XCTAssertTrue(shouldShowBackdrop(for: NSAppearance(named: .darkAqua), enabled: true))
+        XCTAssertFalse(shouldShowBackdrop(for: NSAppearance(named: .darkAqua), enabled: false))
+        XCTAssertFalse(shouldShowBackdrop(for: NSAppearance(named: .aqua), enabled: true))
+        XCTAssertFalse(shouldShowBackdrop(for: nil, enabled: true))
     }
 
     func testCollapsedFramePreservesCenterAndHeight() {
@@ -89,6 +112,27 @@ final class HideAHoleTests: XCTestCase {
         view.onChange = { changes += 1 }
         view.viewDidChangeEffectiveAppearance()
         XCTAssertEqual(changes, 1)
+    }
+
+    func testMenuBarPlusUsesMagnifiedAccentColoredBackingPixels() throws {
+        let color = try GradientColor("#C39E48FF")
+        for scale in [1, 2] {
+            let image = try XCTUnwrap(MenuBarPlus.image(color: color.nsColor, scale: CGFloat(scale)))
+            XCTAssertEqual(image.size, NSSize(width: 9 / CGFloat(scale), height: 9 / CGFloat(scale)))
+            XCTAssertFalse(image.isTemplate)
+            let representation = try XCTUnwrap(image.representations.first as? NSBitmapImageRep)
+            let bitmap = try XCTUnwrap(representation.cgImage)
+            XCTAssertEqual(bitmap.width, 9)
+            XCTAssertEqual(bitmap.height, 9)
+            let pixels = try XCTUnwrap(bitmap.dataProvider?.data) as Data
+            for y in 0..<9 {
+                for x in 0..<9 {
+                    let offset = y * bitmap.bytesPerRow + x * 4
+                    let expected: [UInt8] = (3..<6).contains(x) || (3..<6).contains(y) ? [195, 158, 72, 255] : [0, 0, 0, 0]
+                    XCTAssertEqual(Array(pixels[offset..<(offset + 4)]), expected)
+                }
+            }
+        }
     }
 
     func testTopEdgeIsIncludedWithoutExpandingOtherEdges() {
